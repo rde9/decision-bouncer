@@ -426,3 +426,86 @@ export async function sendFeedback(feedbackMessage: FeedbackMessage, authToken?:
     console.error('[Bouncer] Feedback send error:', err);
   }
 }
+
+// ==================== Self-hosted Judge API ====================
+
+export interface JudgeTweetInput {
+  id: string;
+  url?: string;
+  author?: string;
+  handle?: string;
+  text?: string;
+  quote?: string;
+  images?: string[];
+  feed?: string;
+}
+
+export interface JudgeResult {
+  id: string;
+  hide: boolean;
+  score: number;
+  by: 'cache' | 'memory' | 'jev' | 'error';
+  why?: 'text' | 'image' | 'both';
+  why_probs?: Record<string, number>;
+}
+
+export interface JudgeBatchResponse {
+  results: JudgeResult[];
+}
+
+export async function callJudgeAPI(
+  tweets: JudgeTweetInput[],
+  filters: string[],
+  apiUrl: string,
+  token: string,
+  timeoutMs = 10000,
+): Promise<JudgeBatchResponse> {
+  const baseUrl = apiUrl.replace(/\/+$/, '');
+  const endpoint = `${baseUrl}/judge`;
+  const body: Record<string, unknown> = { tweets };
+  if (filters.length > 0) body.filters = filters;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Judge HTTP ${response.status}: ${errText.slice(0, 200)}`);
+  }
+
+  return await response.json() as JudgeBatchResponse;
+}
+
+export async function callJudgeLabelAPI(
+  id: string,
+  label: 'slop' | 'keep' | 'none',
+  apiUrl: string,
+  token: string,
+  timeoutMs = 5000,
+): Promise<void> {
+  const baseUrl = apiUrl.replace(/\/+$/, '');
+  const endpoint = `${baseUrl}/label`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify({ id, label }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      console.warn(`[Judge] /label HTTP ${res.status}:`, await res.text().catch(() => ''));
+    }
+  } catch (err) {
+    console.warn('[Judge] /label request failed:', err);
+  }
+}

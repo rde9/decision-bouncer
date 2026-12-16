@@ -234,6 +234,8 @@ interface SettingsBase {
   openrouterApiKey: string;
   geminiApiKey: string;
   anthropicApiKey: string;
+  judgeApiUrl: string;
+  judgeApiToken: string;
   enabled: boolean;
   useEmbeddings: boolean;
   selectedModel: string;
@@ -405,6 +407,11 @@ export interface PendingEvaluation {
   /** Which pause flag governs this post (the page it was seen on).
    *  Omitted → 'core'. */
   pauseScope?: PauseScope;
+  /** Optional structured metadata forwarded to self-hosted Judge server. */
+  author?: string;
+  handle?: string;
+  quote?: string;
+  feed?: string;
 }
 
 // ==================== Chat Messages ====================
@@ -418,7 +425,7 @@ export interface ChatMessage {
 
 export type ContentToBackgroundMessage =
   | { type: 'pageLoad' }
-  | { type: 'evaluatePost'; evaluationId: string; post: string; rawText: string; imageUrls: string[]; quotedImageUrls?: string[]; postUrl: string | null; siteId: SiteId; isReply?: boolean; pauseScope?: PauseScope }
+  | { type: 'evaluatePost'; evaluationId: string; post: string; rawText: string; imageUrls: string[]; quotedImageUrls?: string[]; postUrl: string | null; siteId: SiteId; isReply?: boolean; pauseScope?: PauseScope; author?: string; handle?: string; quote?: string; feed?: string }
   // quiet: no annoyingProgress messages back to the tab (the feed check-in
   // card asks in the background; progress would drive an open trash-can tooltip).
   | { type: 'suggestAnnoyingReasons'; post: string; imageUrls: string[]; siteId?: SiteId; quiet?: boolean }

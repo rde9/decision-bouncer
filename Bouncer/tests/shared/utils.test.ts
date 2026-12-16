@@ -216,9 +216,16 @@ describe('cacheKeyFor', () => {
     expect(key).toBe(generateCacheKey('Channel: Title', ['http://a.jpg']));
   });
 
-  it('uses the text/image key for non-YouTube platforms', () => {
-    const key = cacheKeyFor('twitter', 'user: tweet text', ['http://a.jpg'], 'https://x.com/user/status/1');
-    expect(key).toBe(generateCacheKey('user: tweet text', ['http://a.jpg']));
+  it('keys Twitter/X on the tweet id when postUrl contains /status/<id>', () => {
+    const key = cacheKeyFor('twitter', 'user: tweet text', ['http://a.jpg'], 'https://x.com/user/status/1868123456');
+    expect(key).toBe('tw:1868123456');
+  });
+
+  it('falls back to the text/image key for Twitter without status id and other platforms', () => {
+    const twFallback = cacheKeyFor('twitter', 'user: tweet text', ['http://a.jpg'], null);
+    expect(twFallback).toBe(generateCacheKey('user: tweet text', ['http://a.jpg']));
+    const liKey = cacheKeyFor('linkedin', 'user: post text', ['http://a.jpg'], 'https://www.linkedin.com/feed/update/1');
+    expect(liKey).toBe(generateCacheKey('user: post text', ['http://a.jpg']));
   });
 });
 

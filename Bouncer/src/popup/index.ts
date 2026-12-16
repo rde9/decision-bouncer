@@ -1,7 +1,7 @@
 // Bouncer - Popup Script
 
 import type { ModelDef, LocalModelStatus, StorageSchema, SiteId } from '../types';
-import { PREDEFINED_MODELS, DEFAULT_MODEL } from '../shared/models';
+import { PREDEFINED_MODELS, DEFAULT_MODEL, DEFAULT_JUDGE_API_URL, DEFAULT_JUDGE_API_TOKEN } from '../shared/models';
 import { escapeHtml, parseHTML } from '../shared/utils';
 import { getStorage, setStorage, removeStorage, clampThreshold, clampImageThreshold, clampReplyThreshold, aiIntentAutoActive, getExcludedAccounts, setExcludedAccounts, normalizeAccountIdentity, identifiesAccountsByName } from '../shared/storage';
 import {
@@ -107,6 +107,7 @@ let predefinedModelKwargs: Record<string, Record<string, unknown>> = {};
 
 const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   ...(process.env.HAS_IMBUE_BACKEND === 'true' ? { imbue: 'Imbue (Default)' } : {}),
+  judge: 'Judge (Self-hosted)',
   local: 'On-Device',
   openrouter: 'OpenRouter',
   openai: 'OpenAI',
@@ -472,6 +473,8 @@ async function loadSettings() {
     'openaiApiBase',
     'geminiApiKey',
     'anthropicApiKey',
+    'judgeApiUrl',
+    'judgeApiToken',
     'predefinedModelKwargs',
     'authErrorApis',
     'aiTextDetectionThreshold',
@@ -500,6 +503,10 @@ async function loadSettings() {
   (document.getElementById('geminiApiKey') as HTMLInputElement).value = data.geminiApiKey || '';
   (document.getElementById('anthropicApiKey') as HTMLInputElement).value = data.anthropicApiKey || '';
   updateAnthropicEnabledUI(!!data.anthropicApiKey);
+  const judgeUrlEl = document.getElementById('judgeApiUrl') as HTMLInputElement | null;
+  if (judgeUrlEl) judgeUrlEl.value = (data.judgeApiUrl || '').trim() || DEFAULT_JUDGE_API_URL;
+  const judgeTokenEl = document.getElementById('judgeApiToken') as HTMLInputElement | null;
+  if (judgeTokenEl) judgeTokenEl.value = (data.judgeApiToken ?? '') !== '' ? data.judgeApiToken! : DEFAULT_JUDGE_API_TOKEN;
 
   // "Filter replies in conversations" toggle (defaults to true so existing
   // installs keep filtering replies). The content script reads the same
@@ -755,6 +762,7 @@ function updateApiProviderStates(data: Partial<StorageSchema>) {
     openai: !!data.openaiApiKey,
     gemini: !!data.geminiApiKey,
     anthropic: !!data.anthropicApiKey,
+    judge: true,
     local: true,
     iosLocal: true
   };
@@ -815,7 +823,7 @@ function updateApiProviderStates(data: Partial<StorageSchema>) {
   }
 
   // Check if selected model's provider is still authenticated
-  if (dropdownState.selectedModel && dropdownState.selectedModel !== 'imbue') {
+  if (dropdownState.selectedModel && dropdownState.selectedModel !== 'imbue' && dropdownState.selectedModel !== 'judge') {
     const [api] = dropdownState.selectedModel.split(':');
     if (!dropdownState.authenticatedApis[api]) {
       // Provider no longer authenticated, reset to default
@@ -847,6 +855,37 @@ function setupEventListeners() {
       provider?.classList.toggle('expanded');
     });
   });
+
+  // Judge server settings (URL, token, health check)
+  document.getElementById('judgeApiUrl')?.addEventListener('change', (e) => {
+    const url = (e.target as HTMLInputElement).value.trim() || DEFAULT_JUDGE_API_URL;
+    (e.target as HTMLInputElement).value = url;
+    setStorage({ judgeApiUrl: url }).catch(err => console.error('[Popup] judgeApiUrl save failed:', err));
+  });
+  document.getElementById('judgeApiToken')?.addEventListener('change', (e) => {
+    const token = (e.target as HTMLInputElement).value.trim();
+    setStorage({ judgeApiToken: token }).catch(err => console.error('[Popup] judgeApiToken save failed:', err));
+  });
+  document.getElementById('judgeTestBtn')?.addEventListener('click', () => { (async () => {
+    const url = ((document.getElementById('judgeApiUrl') as HTMLInputElement | null)?.value || DEFAULT_JUDGE_API_URL).trim().replace(/\/+$/, '');
+    const statusEl = document.getElementById('judgeTestStatus');
+    const badgeEl = document.getElementById('judgeStatusBadge');
+    if (statusEl) statusEl.textContent = 'Testing...';
+    try {
+      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(4000) });
+      const text = await res.text();
+      if (res.ok && text.trim() === 'ok') {
+        if (statusEl) statusEl.textContent = 'Connected (ok)';
+        if (badgeEl) { badgeEl.textContent = 'Connected'; badgeEl.className = 'api-status-badge connected'; }
+      } else {
+        if (statusEl) statusEl.textContent = `HTTP ${res.status}`;
+        if (badgeEl) { badgeEl.textContent = 'Error'; badgeEl.className = 'api-status-badge auth-error'; }
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = (err as Error).message || 'Connection failed';
+      if (badgeEl) { badgeEl.textContent = 'Unreachable'; badgeEl.className = 'api-status-badge auth-error'; }
+    }
+  })().catch(() => {}); });
 
   // OpenAI API key
   document.getElementById('openaiApiKey')!.addEventListener('change', (e) => { (async () => {
@@ -1477,6 +1516,7 @@ function initAccentColorPicker({ chip, svArea, svThumb, hueInput, hexInput, rInp
 }
 
 function setupModelRadios() {
+  document.getElementById('modelRadioJudge')?.addEventListener('change', asyncHandler(() => selectModel('judge')));
   document.getElementById('modelRadioImbue')?.addEventListener('change', asyncHandler(() => selectModel('imbue')));
   document.getElementById('modelRadioLocal')?.addEventListener('change', asyncHandler(async () => {
     // Only switch outright when the model is already on disk (or in the iOS
@@ -1627,6 +1667,7 @@ function getModelsForProvider(api: string) {
 function getModelDisplayLabel(selectedModel: string, customModels: ModelDef[]): string {
   if (!selectedModel) return 'Select a model';
   if (selectedModel === 'imbue') return 'Imbue (Default)';
+  if (selectedModel === 'judge') return 'Judge (Self-hosted)';
   // Parse model key (format: api:modelName)
   const [api, ...nameParts] = selectedModel.split(':');
   const modelName = nameParts.join(':');
@@ -1659,6 +1700,13 @@ function renderModelDropdown(customModels: ModelDef[], selectedModel: string) {
   // Build menu items
   const menu = document.getElementById('modelDropdownMenu')!;
   menu.replaceChildren();
+
+  // Add Self-hosted Judge option
+  const judgeItem = document.createElement('div');
+  judgeItem.className = 'model-dropdown-item' + (selectedModel === 'judge' ? ' selected' : '');
+  judgeItem.replaceChildren(parseHTML('<span class="model-dropdown-item-text">Judge (Self-hosted)</span>'));
+  judgeItem.addEventListener('click', asyncHandler(() => selectModel('judge')));
+  menu.appendChild(judgeItem);
 
   // Add Imbue option (direct select, no submenu). Hidden in open-source
   // builds with no Imbue backend wired up.
@@ -1796,6 +1844,7 @@ function renderModelDropdown(customModels: ModelDef[], selectedModel: string) {
 
 // Sync the headline radios (and their notes) with the current selection.
 function updateModelRadioUI() {
+  const judgeRadio = document.getElementById('modelRadioJudge') as HTMLInputElement | null;
   const imbueRadio = document.getElementById('modelRadioImbue') as HTMLInputElement | null;
   const localRadio = document.getElementById('modelRadioLocal') as HTMLInputElement | null;
   if (!imbueRadio || !localRadio) return;
@@ -1806,6 +1855,7 @@ function updateModelRadioUI() {
   // unchecked — and the row's note explains that On-Device activates once
   // the download finishes.
   const localPending = !!pendingLocalSelection && selected !== LOCAL_RADIO_MODEL_KEY;
+  if (judgeRadio) judgeRadio.checked = selected === 'judge';
   imbueRadio.checked = selected === 'imbue';
   localRadio.checked = selected === LOCAL_RADIO_MODEL_KEY;
 
@@ -1814,7 +1864,7 @@ function updateModelRadioUI() {
   // unchecked radios with no context.
   const advancedNote = document.getElementById('modelRadioAdvancedNote');
   if (advancedNote) {
-    const isAdvancedSelection = !!selected && !imbueRadio.checked && !localRadio.checked;
+    const isAdvancedSelection = !!selected && !(judgeRadio?.checked) && !imbueRadio.checked && !localRadio.checked;
     advancedNote.style.display = isAdvancedSelection ? '' : 'none';
     advancedNote.textContent = isAdvancedSelection
       ? `Using ${getModelDisplayLabel(selected, dropdownState.customModels)} (set in Advanced Settings)`

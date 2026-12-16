@@ -1,7 +1,7 @@
 // Background script entry point: message handler, storage listener, startup, tab tracking
 
 import { PREDEFINED_MODELS } from '../shared/models';
-import { cacheKeyFor, GUEST_FILTER_LIMIT, isEmbeddedApp } from '../shared/utils';
+import { cacheKeyFor, twitterTweetIdFromUrl, GUEST_FILTER_LIMIT, isEmbeddedApp } from '../shared/utils';
 import { getStorage, setStorage, removeStorage, phraseSetKey, getDescriptions, isExperimentEnrolled } from '../shared/storage';
 import { SEE_MORE_LIKED_KEY, SEE_MORE_SOURCE_KEY, SEE_MORE_TOPICS_KEY, clampSeeMoreSource, seeMoreSources } from '../shared/bluesky';
 import type { AiFilterIntentState, ContentToBackgroundMessage, LocalModelStatus } from '../types';
@@ -16,7 +16,7 @@ import {
   handleSettingsChange, handlePageLoad, verdictCoversPhrases, suggestAnnoyingReasons, suggestCheckinReasons,
   replayDetectorStates,
 } from './pipeline';
-import { sendFeedback, callImbueSeeMorePicks, callImbueSeeMoreSuggestions } from './providers';
+import { sendFeedback, callJudgeLabelAPI, callImbueSeeMorePicks, callImbueSeeMoreSuggestions } from './providers';
 import { imbueWebSocket, type ForceLoginMessage } from './ws-manager';
 import { launchAuthFlow, signInAnon, isAnonymousUser, refreshAuthToken, getAuthToken, handleAppleSignIn, signOut, setOnIdentityChanged, getCurrentUid, getCurrentUidWhenReady, IS_SAFARI } from './auth';
 import { initOptionalPlatforms, syncOptionalPlatformScripts } from './optional-platforms';
@@ -515,7 +515,7 @@ async function handleMessage(
       // Check if already in queue - add another resolver for this item
       if (tabId !== undefined && isKeyPending(tabId, cacheKey)) {
         return new Promise(resolve => {
-          const item = { evaluationId: message.evaluationId, post: message.post, rawText: message.rawText, imageUrls, quotedImageUrls: message.quotedImageUrls, resolve, cacheKey, tabId, postUrl: message.postUrl, siteId: message.siteId, isReply: message.isReply === true, pauseScope };
+          const item = { evaluationId: message.evaluationId, post: message.post, rawText: message.rawText, imageUrls, quotedImageUrls: message.quotedImageUrls, resolve, cacheKey, tabId, postUrl: message.postUrl, siteId: message.siteId, isReply: message.isReply === true, pauseScope, author: message.author, handle: message.handle, quote: message.quote, feed: message.feed };
           enqueuePost(tabId, item);
         });
       }
@@ -523,7 +523,7 @@ async function handleMessage(
       // Queue for batch processing
       // processBatch will prioritize posts closest to viewport center for local models
       const resultPromise = new Promise(resolve => {
-        const item = { evaluationId: message.evaluationId, post: message.post, rawText: message.rawText, imageUrls, quotedImageUrls: message.quotedImageUrls, resolve, cacheKey, tabId, postUrl: message.postUrl, siteId: message.siteId, isReply: message.isReply === true, pauseScope };
+        const item = { evaluationId: message.evaluationId, post: message.post, rawText: message.rawText, imageUrls, quotedImageUrls: message.quotedImageUrls, resolve, cacheKey, tabId, postUrl: message.postUrl, siteId: message.siteId, isReply: message.isReply === true, pauseScope, author: message.author, handle: message.handle, quote: message.quote, feed: message.feed };
         enqueuePost(tabId!, item);
       });
       console.log('[Bouncer][diag] evaluatePost enqueued for tab', tabId);
@@ -657,6 +657,19 @@ async function handleMessage(
     case 'sendFeedback': {
       try {
         const settings = await getSettings(message.siteId || 'twitter');
+
+        if (settings.selectedModel === 'judge') {
+          const tweetId = twitterTweetIdFromUrl(message.postUrl);
+          const label = message.decision === 'false_positive'
+            ? 'keep'
+            : message.decision === 'false_negative'
+              ? 'slop'
+              : null;
+          if (tweetId && label) {
+            void callJudgeLabelAPI(tweetId, label, settings.judgeApiUrl, settings.judgeApiToken);
+          }
+          return { success: true };
+        }
 
         // Look up cached evaluation to get the actual rawResponse and parsed reasoning
         const postText = message.tweetData?.text || '';

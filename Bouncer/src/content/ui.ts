@@ -5075,7 +5075,55 @@ export function addWhyAnnoyingButton(article: HTMLElement) {
       customWrapper.appendChild(sendBtn);
       tooltip.appendChild(customWrapper);
     } else {
-      tooltip.replaceChildren(parseHTML('<span class="ff-annoying-empty">No suggestions</span>'));
+      // No LLM-suggested chips (e.g. self-hosted Judge / Jev provider): keep
+      // the custom filter input alongside "This should already be filtered".
+      const label = document.createElement('span');
+      label.className = 'ff-annoying-label';
+      label.textContent = 'Block this due to:';
+      tooltip.appendChild(label);
+
+      const customWrapper = document.createElement('div');
+      customWrapper.className = 'ff-annoying-custom-wrapper';
+
+      const customInput = document.createElement('input');
+      customInput.type = 'text';
+      customInput.className = 'ff-annoying-custom-input';
+      customInput.placeholder = 'add filter phrase';
+
+      const sendBtn = document.createElement('button');
+      sendBtn.className = 'ff-annoying-send-btn';
+      sendBtn.replaceChildren(parseHTML('<svg viewBox="0 0 24 24"><path d="M3 12h18M21 12l-6-6M21 12l-6 6" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>'));
+
+      const submitCustomInput = () => {
+        const value = customInput.value.trim();
+        if (!value) return;
+        ensureFilterRepliesEnabled(article)
+          .then(() => applyBounceAction({
+            article, content, tooltip,
+            phrase: value,
+            reasoning: `User blocked: ${value}`,
+          }))
+          .catch(err => console.error('[Bouncer] custom-input flow error:', err));
+      };
+
+      customInput.addEventListener('click', (e) => e.stopPropagation());
+      customInput.addEventListener('input', () => {
+        customWrapper.classList.toggle('has-text', customInput.value.length > 0);
+      });
+      customInput.addEventListener('keydown', (ke) => {
+        if (ke.key === 'Enter') {
+          ke.stopPropagation();
+          submitCustomInput();
+        }
+      });
+      sendBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        submitCustomInput();
+      });
+
+      customWrapper.appendChild(customInput);
+      customWrapper.appendChild(sendBtn);
+      tooltip.appendChild(customWrapper);
     }
       // "Should have been filtered" link
       const missedLink = document.createElement('a');

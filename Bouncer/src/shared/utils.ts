@@ -138,10 +138,16 @@ export function youtubeVideoIdFromUrl(url: string | null | undefined): string | 
   }
 }
 
-// Cache key for a classified post. YouTube keys purely on the video id (via
-// `postUrl`) so the same video always hits cache regardless of title/thumbnail
-// churn or A/B variants; every other platform keys on text + image URLs.
-// Falls back to the text/image key when the video id can't be derived.
+// Parse the numeric tweet id out of a Twitter/X status URL.
+export function twitterTweetIdFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const m = url.match(/\/status\/(\d+)/);
+  return m ? m[1] : null;
+}
+
+// Cache key for a classified post. YouTube keys purely on the video id and
+// Twitter/X keys on the tweet id (via `postUrl`) so the same post always hits
+// cache regardless of DOM/URL churn; every other platform keys on text + images.
 export function cacheKeyFor(
   siteId: SiteId | undefined,
   post: string,
@@ -151,6 +157,10 @@ export function cacheKeyFor(
   if (siteId === 'youtube') {
     const id = youtubeVideoIdFromUrl(postUrl);
     if (id) return 'yt:' + id;
+  }
+  if (siteId === 'twitter') {
+    const id = twitterTweetIdFromUrl(postUrl);
+    if (id) return 'tw:' + id;
   }
   return generateCacheKey(post, imageUrls);
 }

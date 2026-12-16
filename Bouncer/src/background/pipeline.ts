@@ -3,12 +3,12 @@
 import {
   parseAPIResponse, checkRateLimitError, checkApiError, checkAuthenticationError,
   RATE_LIMIT_TYPE_CONFIG, API_ERROR_TYPE_CONFIG, GUEST_FILTER_LIMIT,
-  isAiDetectionPhrase,
+  isAiDetectionPhrase, twitterTweetIdFromUrl,
 } from '../shared/utils';
 import { isAnonymousUser } from './auth';
-import { PREDEFINED_MODELS, API_DISPLAY_NAMES, DEFAULT_MODEL } from '../shared/models';
+import { PREDEFINED_MODELS, API_DISPLAY_NAMES, DEFAULT_MODEL, DEFAULT_JUDGE_API_URL, DEFAULT_JUDGE_API_TOKEN } from '../shared/models';
 import { buildAPIMessages, parseTableYesnoResponse } from '../shared/prompts';
-import { callDirectAPI, callAnthropicAPI, callImbueAPI, callImbueAiTextDetection, callImbueAiImageDetection } from './providers';
+import { callDirectAPI, callAnthropicAPI, callImbueAPI, callImbueAiTextDetection, callImbueAiImageDetection, callJudgeAPI, type JudgeTweetInput } from './providers';
 import { runDetectors, type Detector, type DetectorResult } from './detectors';
 import { callLocalInference, localEngine } from './local-model';
 import { iosLocalClassify, iosLocalGenerate, iosLocalAiTextDetect } from './ios-local-bridge';
@@ -531,7 +531,7 @@ export async function getSettings(siteId?: SiteId, pauseScope: PauseScope = 'cor
   const platformEnabledKeys = PLATFORMS.map(p => enabledStorageKey(p.id));
   const settingsKeys = [
     'apiKey', 'openaiApiKey', 'openaiApiBase', 'openrouterApiKey', 'geminiApiKey',
-    'anthropicApiKey', 'enabled', 'useEmbeddings', 'selectedModel',
+    'anthropicApiKey', 'judgeApiUrl', 'judgeApiToken', 'enabled', 'useEmbeddings', 'selectedModel',
     'customModels', 'predefinedModelKwargs', 'aiTextDetectionThreshold',
     'aiTextReplyDetectionThreshold', 'aiImageDetectionThreshold',
     'aiFilterIntent',
@@ -582,6 +582,8 @@ export async function getSettings(siteId?: SiteId, pauseScope: PauseScope = 'cor
     openrouterApiKey: data.openrouterApiKey || '',
     geminiApiKey: data.geminiApiKey || '',
     anthropicApiKey: data.anthropicApiKey || '',
+    judgeApiUrl: (data.judgeApiUrl || '').trim() || DEFAULT_JUDGE_API_URL,
+    judgeApiToken: (data.judgeApiToken ?? '') !== '' ? data.judgeApiToken! : DEFAULT_JUDGE_API_TOKEN,
     enabled: data.enabled !== false,
     // When the user pauses filtering, present empty description lists to
     // the pipeline so the filterEnabled gate short-circuits. Storage still
@@ -630,7 +632,7 @@ export async function broadcastErrorStatus(): Promise<void> {
 // Only clears the auth error for the current model's provider, preserving errors for other providers
 export async function clearErrorState(): Promise<void> {
   const settings = await getSettings();
-  if (settings.selectedModel && settings.selectedModel !== 'imbue') {
+  if (settings.selectedModel && settings.selectedModel !== 'imbue' && settings.selectedModel !== 'judge') {
     const [apiName] = settings.selectedModel.split(':');
     const data = await getStorage(['authErrorApis']);
     const authErrorApis = { ...(data.authErrorApis || {}) };
@@ -904,6 +906,167 @@ export function classifyError(errorMessage: string, apiName: string): { errorTyp
 
 // ==================== Batch processing ====================
 
+const JUDGE_BATCH_MAX_SIZE = 16;
+
+// Batched evaluation path for the self-hosted Judge server: drains up to
+// JUDGE_BATCH_MAX_SIZE queued posts for the same site/pauseScope and sends
+// them in a single POST /judge request. Always fails open on server error.
+async function processJudgeBatch(
+  batchTabId: number,
+  pendingEvaluations: PendingEvaluation[],
+  pendingKeys: Set<string>,
+  settings: Settings,
+): Promise<void> {
+  try {
+    if (pendingEvaluations.length === 0) return;
+
+    const targetSiteId = pendingEvaluations[0].siteId;
+    const targetPauseScope = pendingEvaluations[0].pauseScope;
+    const batch: PendingEvaluation[] = [];
+
+    for (let i = 0; i < pendingEvaluations.length && batch.length < JUDGE_BATCH_MAX_SIZE; ) {
+      const candidate = pendingEvaluations[i];
+      if (candidate.siteId === targetSiteId && candidate.pauseScope === targetPauseScope) {
+        pendingEvaluations.splice(i, 1);
+        if (candidate.cacheKey) pendingKeys.delete(candidate.cacheKey);
+        batch.push(candidate);
+      } else {
+        i++;
+      }
+    }
+    broadcastQueueStatus().catch(err => console.error('[Queue] Broadcast failed:', err));
+
+    if (batch.length === 0) return;
+
+    if (!settings.enabled || settings.filteringPaused) {
+      const reasoning = !settings.enabled ? 'Filtering is disabled' : 'Filtering is paused on this page.';
+      for (const item of batch) {
+        resolveWithDuplicates(batchTabId, item, { shouldHide: false, reasoning });
+      }
+      return;
+    }
+
+    // Serve any items already covered by local extension cache
+    const toSend: Array<{ item: PendingEvaluation; tweetId: string }> = [];
+    for (const item of batch) {
+      const cached = evaluationCache.get(item.cacheKey);
+      if (cached && verdictCoversPhrases(cached, settings.effectiveDescriptions)) {
+        replayDetectorStates(batchTabId, item.evaluationId, cached);
+        resolveWithDuplicates(batchTabId, item, { ...cached, cached: true });
+        continue;
+      }
+      const tweetId = twitterTweetIdFromUrl(item.postUrl) || item.cacheKey;
+      toSend.push({ item, tweetId });
+    }
+
+    if (toSend.length === 0) return;
+
+    const tweets: JudgeTweetInput[] = toSend.map(({ item, tweetId }) => ({
+      id: tweetId,
+      url: item.postUrl || undefined,
+      author: item.author || undefined,
+      handle: item.handle || undefined,
+      text: item.rawText || item.post,
+      quote: item.quote || undefined,
+      images: item.imageUrls || [],
+      feed: item.feed || undefined,
+    }));
+
+    const startTime = Date.now();
+    const resultById = new Map<string, { hide: boolean; score: number; by: 'cache' | 'memory' | 'jev' | 'error'; why?: 'text' | 'image' | 'both'; why_probs?: Record<string, number> }>();
+    let batchError: string | null = null;
+
+    try {
+      const resp = await callJudgeAPI(
+        tweets,
+        settings.effectiveDescriptions,
+        settings.judgeApiUrl,
+        settings.judgeApiToken,
+      );
+      for (const r of resp.results || []) {
+        resultById.set(r.id, r);
+      }
+      if (errorState.type) {
+        await clearErrorState();
+      }
+    } catch (err) {
+      batchError = (err as Error).message || 'Judge request failed';
+      console.warn('[Judge] Batch failed (fail-open):', batchError);
+    }
+
+    const wallSec = (Date.now() - startTime) / 1000;
+    if (!batchError) recordLatency(wallSec);
+
+    let evaluatedDelta = 0;
+    let filteredDelta = 0;
+    let cacheDirty = false;
+
+    for (const { item, tweetId } of toSend) {
+      const judgeRes = resultById.get(tweetId);
+      const isError = !judgeRes || judgeRes.by === 'error';
+      const shouldHide = !isError && judgeRes.hide === true;
+      let reasoning: string;
+      if (isError) {
+        reasoning = batchError ? `Judge unavailable (allowed): ${batchError}` : 'Judge error (allowed)';
+      } else {
+        const whyTag = judgeRes.why ? ` [${judgeRes.why}]` : '';
+        const wp = judgeRes.why_probs;
+        const probsPart = wp
+          ? ` | txt:${(wp.text ?? 0).toFixed(2)} img:${(wp.image ?? 0).toFixed(2)} both:${(wp.both ?? 0).toFixed(2)}`
+          : '';
+        reasoning = `${judgeRes.by}${whyTag} (${judgeRes.score.toFixed(2)}${probsPart})`;
+      }
+      const category = shouldHide ? `judge:${judgeRes!.why || judgeRes!.by}` : null;
+
+      const tabPlan: TabPlanEntry[] = [{ name: 'filter', willRun: true }];
+      const snapshots = new Map<string, DetectorSnapshot>([
+        ['filter', isError
+          ? { status: 'error', error: reasoning }
+          : { status: 'success', shouldHide, reasoning, category, matches: null }],
+      ]);
+
+      const evalResult: EvaluationResult = {
+        shouldHide,
+        reasoning,
+        category,
+        matches: null,
+        rawResponse: judgeRes ? JSON.stringify(judgeRes) : null,
+        model: 'judge',
+        timestamp: Date.now(),
+        phrases: settings.effectiveDescriptions,
+        detectorStates: buildDetectorStates(tabPlan, snapshots),
+      };
+
+      replayDetectorStates(batchTabId, item.evaluationId, evalResult);
+
+      if (!isError) {
+        evaluationCache.set(item.cacheKey, evalResult);
+        if (evaluationCache.size > CACHE_SIZE) {
+          const firstKey = evaluationCache.keys().next().value;
+          if (firstKey !== undefined) evaluationCache.delete(firstKey);
+        }
+        cacheDirty = true;
+        evaluatedDelta++;
+        if (shouldHide) filteredDelta++;
+      }
+
+      resolveWithDuplicates(batchTabId, item, evalResult);
+    }
+
+    if (evaluatedDelta > 0) {
+      const statsData = await getStorage(['stats']);
+      const stats = statsData.stats || { filtered: 0, evaluated: 0, totalCost: 0 };
+      stats.evaluated += evaluatedDelta;
+      stats.filtered += filteredDelta;
+      await setStorage({ stats });
+    }
+    if (cacheDirty) await saveCache();
+  } finally {
+    inFlightBatches--;
+    if (pendingEvaluations.length > 0) scheduleBatch();
+  }
+}
+
 // Process a batch of posts
 async function processBatch(): Promise<void> {
   console.log('[Bouncer][diag] processBatch entered; activeTabId=', activeTabId, 'inFlight=', inFlightBatches);
@@ -930,6 +1093,11 @@ async function processBatch(): Promise<void> {
   inFlightBatches++;
 
   const settings = await getSettings(pendingEvaluations[0]?.siteId, pendingEvaluations[0]?.pauseScope);
+  if (settings.selectedModel === 'judge') {
+    await processJudgeBatch(batchTabId, pendingEvaluations, pendingKeys!, settings);
+    return;
+  }
+
   const isLocalModel = settings.selectedModel?.startsWith('local:');
   const isIosLocalModel = settings.selectedModel?.startsWith('iosLocal:');
 
@@ -1401,6 +1569,7 @@ export function handlePageLoad(tabId: number): void {
 
 // Validate a single filter phrase by running the post through the actual filter model
 async function validateFilterPhrase(postText: string, imageUrls: string[], phrase: string, settings: Settings): Promise<boolean> {
+  if (settings.selectedModel === 'judge') return true;
   const postData = { text: postText, imageUrls: imageUrls || [] };
   const isLocalModel = settings.selectedModel?.startsWith('local:');
   const isIosLocalModel = settings.selectedModel?.startsWith('iosLocal:');
@@ -1595,6 +1764,7 @@ async function validatePhrases(postText: string, imageUrls: string[], phrases: s
  *  validated against the filter model. */
 export async function suggestCheckinReasons(postText: string, imageUrls: string[], siteId?: SiteId): Promise<CheckinSuggestions> {
   const settings = await getSettings(siteId);
+  if (settings.selectedModel === 'judge') return { topics: [], tones: [] };
   const candidates = parseCheckinLines(await generateCheckinLines(postText, imageUrls, settings));
   const valid = new Set(await validatePhrases(postText, imageUrls, [...candidates.topics, ...candidates.tones], settings));
   const result = { topics: candidates.topics.filter(p => valid.has(p)), tones: candidates.tones.filter(p => valid.has(p)) };
@@ -1655,6 +1825,7 @@ async function validatePhrasesBatchedIosLocal(postText: string, imageUrls: strin
 // Generate 9 candidate filter phrases up front, then return the first 3 that validate
 export async function suggestAnnoyingReasons(postText: string, imageUrls: string[], siteId?: SiteId, tabId?: number): Promise<string[]> {
   const settings = await getSettings(siteId);
+  if (settings.selectedModel === 'judge') return [];
   const rejected: string[] = [];
 
   const candidates = await generateCandidatePhrases(postText, imageUrls, 9, rejected, settings);

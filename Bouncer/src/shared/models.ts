@@ -107,7 +107,10 @@ export const PREDEFINED_MODELS: PredefinedModelsMap = {
 // configured" and triggers the OpenRouter auto-switch on first sign-in
 // (see popup/index.ts). Imported by background, popup, and content
 // scripts to avoid repeating the conditional everywhere.
-export const DEFAULT_MODEL = process.env.HAS_IMBUE_BACKEND === 'true' ? 'imbue' : '';
+export const DEFAULT_MODEL = process.env.HAS_IMBUE_BACKEND === 'true' ? 'imbue' : 'judge';
+
+export const DEFAULT_JUDGE_API_URL = 'http://127.0.0.1:8000';
+export const DEFAULT_JUDGE_API_TOKEN = 'dev-token';
 
 export const API_DISPLAY_NAMES: Record<string, string> = {
   openai: 'OpenAI',
@@ -115,6 +118,7 @@ export const API_DISPLAY_NAMES: Record<string, string> = {
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
   imbue: 'Imbue',
+  judge: 'Judge',
   local: 'Local',
   iosLocal: 'On-device (iOS)'
 };

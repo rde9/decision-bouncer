@@ -6,6 +6,7 @@ import { getStorage, removeStorage, getDescriptions, setDescriptions, phraseSetK
 import { enabledStorageKey } from '../shared/platforms';
 import { hexToRgbChannels, hexToDarkRgbChannels, contrastTextColor } from '../shared/brand-color';
 import { FILTER_PACK_CODE_PREFIX } from '../shared/share-encoding';
+import { parseHTML } from '../shared/utils';
 
 import {
   IS_IOS, initIOS,
@@ -491,6 +492,28 @@ import {
           cached: true,
         };
       } else {
+        const quoteText = content.quote?.textHtml
+          ? (parseHTML(content.quote.textHtml).textContent?.replace(/\s+/g, ' ').trim() || undefined)
+          : undefined;
+        let feed: string | undefined;
+        if (adapter.siteId === 'twitter') {
+          const pathname = window.location.pathname;
+          if (pathname === '/home' || pathname === '/') {
+            const tabBar = Array.from(document.querySelectorAll('[role="tablist"]'))
+              .find(el => !el.closest('[role="dialog"]'));
+            const tabs = tabBar ? Array.from(tabBar.querySelectorAll('[role="tab"]')) : [];
+            const selectedIdx = tabs.findIndex(t => t.getAttribute('aria-selected') === 'true');
+            feed = selectedIdx === 1 ? 'following' : selectedIdx === 0 ? 'for_you' : 'home';
+          } else if (adapter.isPermalinkView()) {
+            feed = 'permalink';
+          } else if (pathname.startsWith('/search')) {
+            feed = 'search';
+          } else if (pathname === '/explore') {
+            feed = 'explore';
+          } else {
+            feed = 'other';
+          }
+        }
         response = await chrome.runtime.sendMessage({
           type: 'evaluatePost',
           evaluationId,
@@ -504,7 +527,11 @@ import {
           // On a permalink page everything below the main post is a
           // reply/comment — the pipeline applies the reply-specific
           // AI-text threshold to these.
-          isReply: adapter.isPermalinkView()
+          isReply: adapter.isPermalinkView(),
+          author: content.author || undefined,
+          handle: content.handle || undefined,
+          quote: quoteText,
+          feed,
         });
       }
       releaseEvaluation(evaluationId);

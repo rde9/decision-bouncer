@@ -41,6 +41,13 @@
     <section id="modelChoiceSection">
       <label>Filtering Mode</label>
       <div class="model-radio-group" role="radiogroup" aria-label="Filtering mode">
+        <label class="model-radio" id="modelRadioJudgeRow">
+          <input type="radio" name="modelChoice" id="modelRadioJudge" value="judge">
+          <span class="model-radio-text">
+            <span class="model-radio-label">Judge <span class="free-badge">self-hosted</span></span>
+            <span class="model-radio-sub">Personal Jev filter server</span>
+          </span>
+        </label>
         <label class="model-radio" id="modelRadioImbueRow">
           <input type="radio" name="modelChoice" id="modelRadioImbue" value="imbue">
           <span class="model-radio-text">
@@ -58,6 +65,29 @@
         </label>
       </div>
       <p class="hint model-radio-advanced-note" id="modelRadioAdvancedNote" style="display: none;"></p>
+      <div class="api-provider expanded" id="judgeProvider" style="margin-top: 10px;">
+        <div class="api-provider-header" data-provider="judge">
+          <span class="api-provider-name">Judge Server</span>
+          <div class="api-provider-header-right">
+            <span id="judgeStatusBadge" class="api-status-badge connected">Configured</span>
+            <span class="api-provider-arrow" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="api-provider-content" id="judgeContent">
+          <div class="api-field">
+            <label for="judgeApiUrl">Server URL</label>
+            <input type="text" id="judgeApiUrl" placeholder="http://127.0.0.1:8000" autocomplete="off">
+          </div>
+          <div class="api-field">
+            <label for="judgeApiToken">Access Token</label>
+            <input type="password" id="judgeApiToken" placeholder="dev-token" autocomplete="off">
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; margin-top: 8px;">
+            <button type="button" id="judgeTestBtn" class="api-enable-btn" style="margin-top: 0; width: auto; padding: 6px 12px;">Test /health</button>
+            <span id="judgeTestStatus" class="hint" style="margin: 0;"></span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Active Platforms: per-site master toggle + excluded accounts.

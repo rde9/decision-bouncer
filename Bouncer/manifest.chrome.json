@@ -3,6 +3,11 @@
   "permissions": [
     "offscreen"
   ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
   "_comment_externally_connectable": "Lets the post-install conversion page on imbue.com hand the X Ads click ID (twclid) to the extension via chrome.runtime.sendMessage, so the backend can later report an activation-level ad conversion (first filter job). Not a permission: triggers no install/update warning. Chrome-only — Firefox/Safari don't support the key, and the X ads funnel lands on the Chrome Web Store.",
   "externally_connectable": {
     "matches": ["https://imbue.com/product/bouncer/*"]
