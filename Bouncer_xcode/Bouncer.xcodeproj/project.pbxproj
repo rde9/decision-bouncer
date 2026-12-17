@@ -10,8 +10,6 @@
 		4E38A4CE2F72199A00496A14 /* AppCheckBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E38A4CC2F72199A00496A14 /* AppCheckBridge.swift */; };
 		4E38A4CF2F72199A00496A14 /* AppCheckProviderFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E38A4CD2F72199A00496A14 /* AppCheckProviderFactory.swift */; };
 		4E38A4D32F721C2500496A14 /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = 4E38A4D22F721C2500496A14 /* FirebaseAppCheck */; };
-		4EC0EC652FEB068700F3FCDE /* GoogleService-Info-Dev.plist in Resources */ = {isa = PBXBuildFile; fileRef = 4EC0EC642FEB068700F3FCDE /* GoogleService-Info-Dev.plist */; };
-		4EC0EC812FEB06DD00F3FCDE /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 4EC0EC802FEB06DD00F3FCDE /* GoogleService-Info.plist */; };
 		4EC0EDD330059DE400F3FCDE /* new_ios_icon_composed.icon in Resources */ = {isa = PBXBuildFile; fileRef = 4EC0EDD230059DE400F3FCDE /* new_ios_icon_composed.icon */; };
 		971D84C92FB271A2006BC538 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = 971D84C82FB271A2006BC538 /* FirebaseCrashlytics */; };
 		974832542F91595300493A71 /* Bouncer Extension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 974832532F91595300493A71 /* Bouncer Extension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -527,7 +525,6 @@
 				97BD3BE22F3EB56D00F8BF65 /* content.css in Resources */,
 				97BD3BE42F3EB56D00F8BF65 /* dist in Resources */,
 				97BD3BE52F3EB56D00F8BF65 /* popup.html in Resources */,
-				4EC0EC812FEB06DD00F3FCDE /* GoogleService-Info.plist in Resources */,
 				EE00000200000000000000EE /* manifest.json in Resources */,
 				97BD3BEA2F3EB56D00F8BF65 /* shared in Resources */,
 				97BD3BEB2F3EB56D00F8BF65 /* adapters in Resources */,
@@ -537,7 +534,6 @@
 				AA00004000000000000000AA /* filterphrases.mp4 in Resources */,
 				DA00E3HEADRES0000000DA016 /* detector_head_e2b_v2.bin in Resources */,
 				4EC0EDD330059DE400F3FCDE /* new_ios_icon_composed.icon in Resources */,
-				4EC0EC652FEB068700F3FCDE /* GoogleService-Info-Dev.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
