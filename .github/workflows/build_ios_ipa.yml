@@ -1,0 +1,68 @@
+name: Build iOS IPA (Unsigned)
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: Bouncer/package-lock.json
+
+      - name: Install extension dependencies
+        working-directory: Bouncer
+        run: npm ci
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Bouncer_xcode/Bouncer.xcodeproj \
+            -scheme "Bouncer Prod(iOS)"
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild build \
+            -project Bouncer_xcode/Bouncer.xcodeproj \
+            -scheme "Bouncer Prod(iOS)" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            BOUNCER_PUSH_RELAY_URL=""
+
+      - name: Package IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Bouncer.app"
+          test -d "$APP_PATH"
+          rm -rf build/Payload build/Decision-Bouncer-iOS.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -r -q Decision-Bouncer-iOS.ipa Payload)
+          ls -lh build/Decision-Bouncer-iOS.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Decision-Bouncer-iOS-ipa
+          path: build/Decision-Bouncer-iOS.ipa
+          retention-days: 14

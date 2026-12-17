@@ -14,7 +14,7 @@ struct OnboardingView: View {
     @State private var currentPage = 0
     @State private var videoPlayer = PreloadedVideoPlayer(videoName: "filterphrases")
     @State private var inferenceMode: InferenceMode = .cloud
-    @State private var removeAiSlop = true
+    @State private var removeAiSlop = false
     // True once the user commits to Local and the model transfer starts;
     // onboarding then blocks on the download and auto-finishes when it lands.
     @State private var isDownloadingModel = false
@@ -141,7 +141,7 @@ struct OnboardingView: View {
 
         switch inferenceMode {
         case .cloud:
-            writeSelectedModel(imbueModelKey)
+            writeSelectedModel(AppCheckBridge.shared.isAvailable ? imbueModelKey : judgeModelKey)
             completeOnboarding()
         case .onDevice:
             // Unreachable via UI (unsupported devices never see the On-Device
@@ -491,8 +491,10 @@ private struct InferenceModePage: View {
                 Section {
                     Picker("AI mode", selection: $mode) {
                         option(
-                            title: "Cloud",
-                            description: "Fast, free filtering in the cloud.",
+                            title: AppCheckBridge.shared.isAvailable ? "Cloud" : "Judge (Self-hosted)",
+                            description: AppCheckBridge.shared.isAvailable
+                                ? "Fast, free filtering in the cloud."
+                                : "Use your self-hosted Judge server (configure URL & token in Settings).",
                         )
                         .tag(InferenceMode.cloud)
 

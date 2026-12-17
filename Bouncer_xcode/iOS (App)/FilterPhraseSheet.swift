@@ -1560,6 +1560,14 @@ struct BouncerSettingsView: View {
     @State private var excludedAccounts: [String] = []
     @State private var newExcludedAccount = ""
 
+    // Self-hosted Judge server config (stored in chrome.storage.local under
+    // `judgeApiUrl` / `judgeApiToken`, mirroring the Chrome popup).
+    @State private var judgeApiUrl: String = ""
+    @State private var judgeApiToken: String = ""
+    @State private var judgeStatusText: String = ""
+    @State private var judgeStatusIsError: Bool = false
+    @State private var isTestingJudge: Bool = false
+
     // The Imbue-hosted "Cloud" option requires Firebase App Check. On builds
     // shipped without a GoogleService-Info plist it is unusable, so hide it.
     private var hasImbueBackend: Bool {
@@ -1584,12 +1592,17 @@ struct BouncerSettingsView: View {
             || (viewModel.selectedModel.isEmpty && hasImbueBackend)
     }
 
+    private var isJudgeSelected: Bool {
+        viewModel.selectedModel == judgeModelKey
+            || (viewModel.selectedModel.isEmpty && !hasImbueBackend)
+    }
+
     // A BYOK model picked on the AI-providers page matches neither headline
     // row — name it in the section footer, mirroring the popup's
     // "set in Advanced Settings" note under the radios.
     private var advancedSelectionLabel: String? {
         let key = viewModel.selectedModel
-        guard !key.isEmpty, key != imbueModelKey, selectedLocalModel == nil else { return nil }
+        guard !key.isEmpty, key != imbueModelKey, key != judgeModelKey, selectedLocalModel == nil else { return nil }
         guard let colon = key.firstIndex(of: ":") else { return key }
         let providerId = String(key[..<colon])
         let modelId = String(key[key.index(after: colon)...])
@@ -1622,6 +1635,10 @@ struct BouncerSettingsView: View {
             Section {
                 if hasImbueBackend {
                     cloudRow
+                }
+                judgeRow
+                if isJudgeSelected {
+                    judgeConfigRows
                 }
                 onDeviceRow
                 // Download controls sit directly under the On-Device row —
@@ -1756,6 +1773,7 @@ struct BouncerSettingsView: View {
             viewModel.loadFilterReplies()
             viewModel.loadSelectedModel()
             loadExcludedAccounts()
+            loadJudgeConfig()
         }
     }
 
@@ -1797,6 +1815,140 @@ struct BouncerSettingsView: View {
             for account in removed {
                 await viewModel.removeExcludedAccount(account)
             }
+        }
+    }
+
+    private var judgeRow: some View {
+        Button {
+            Task { await selectModel(judgeModelKey) }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Judge (Self-hosted)")
+                        .foregroundStyle(.primary)
+                    Text("Personal decision server.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isJudgeSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var judgeConfigRows: some View {
+        TextField("Server URL (https://...)", text: $judgeApiUrl)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .keyboardType(.URL)
+            .submitLabel(.done)
+
+        SecureField("Access token", text: $judgeApiToken)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .submitLabel(.done)
+
+        HStack {
+            Button("Save") {
+                Task { await saveJudgeConfig() }
+            }
+            .buttonStyle(.borderless)
+
+            Spacer()
+
+            Button(isTestingJudge ? "Testing…" : "Test /health") {
+                Task { await testJudgeHealth() }
+            }
+            .buttonStyle(.borderless)
+            .disabled(isTestingJudge)
+        }
+
+        if !judgeStatusText.isEmpty {
+            Text(judgeStatusText)
+                .font(.footnote)
+                .foregroundStyle(judgeStatusIsError ? Color.red : Color.green)
+        }
+    }
+
+    private func loadJudgeConfig() {
+        Task { @MainActor in
+            let data = await viewModel.getStorage(keys: ["judgeApiUrl", "judgeApiToken"])
+            if let url = data["judgeApiUrl"] as? String {
+                judgeApiUrl = url
+            }
+            if let token = data["judgeApiToken"] as? String {
+                judgeApiToken = token
+            }
+        }
+    }
+
+    private func normalizedJudgeUrl() -> String {
+        var cleaned = judgeApiUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") { cleaned.removeLast() }
+        return cleaned
+    }
+
+    @MainActor
+    private func saveJudgeConfig() async {
+        let url = normalizedJudgeUrl()
+        let token = judgeApiToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        judgeApiUrl = url
+        judgeApiToken = token
+
+        if !token.unicodeScalars.allSatisfy({ $0.value <= 0xFF }) {
+            judgeStatusIsError = true
+            judgeStatusText = "Token contains non-ASCII characters."
+            return
+        }
+
+        await viewModel.setStorage([
+            "judgeApiUrl": url,
+            "judgeApiToken": token,
+            "selectedModel": judgeModelKey,
+        ])
+        viewModel.selectedModel = judgeModelKey
+        await viewModel.clearModelCache()
+        judgeStatusIsError = false
+        judgeStatusText = "Saved."
+    }
+
+    @MainActor
+    private func testJudgeHealth() async {
+        await saveJudgeConfig()
+        if judgeStatusIsError { return }
+
+        let base = normalizedJudgeUrl().isEmpty ? defaultJudgeApiUrl : normalizedJudgeUrl()
+        guard let url = URL(string: "\(base)/health") else {
+            judgeStatusIsError = true
+            judgeStatusText = "Invalid server URL."
+            return
+        }
+
+        isTestingJudge = true
+        defer { isTestingJudge = false }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let body = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if (200..<300).contains(code) {
+                judgeStatusIsError = false
+                judgeStatusText = "OK (\(code)) \(body)"
+            } else {
+                judgeStatusIsError = true
+                judgeStatusText = "HTTP \(code) \(body)"
+            }
+        } catch {
+            judgeStatusIsError = true
+            judgeStatusText = error.localizedDescription
         }
     }
 
@@ -1989,8 +2141,8 @@ struct AdvancedSettingsView: View {
                             .frame(width: 24)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("AI providers")
-                            if !hasImbueBackend {
-                                Text("Required — add an API key to enable filtering")
+                            if !hasImbueBackend && viewModel.selectedModel != judgeModelKey && !viewModel.selectedModel.isEmpty {
+                                Text("Using custom provider")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
@@ -2001,7 +2153,7 @@ struct AdvancedSettingsView: View {
                 Text("Providers")
             } footer: {
                 if !hasImbueBackend {
-                    Text("This build has no bundled backend. Bring your own OpenAI, Anthropic, Gemini, or OpenRouter API key to classify posts.")
+                    Text("Configure your self-hosted Judge server on the main Settings page, or bring your own OpenAI, Anthropic, Gemini, or OpenRouter API key here.")
                 }
             }
 
@@ -2230,6 +2382,8 @@ private let providerSpecs: [ProviderSpec] = [
 // one place so the comparison in selectModel/active-row logic doesn't
 // drift.
 let imbueModelKey = "imbue"
+let judgeModelKey = "judge"
+let defaultJudgeApiUrl = "http://127.0.0.1:8000"
 
 // Shared by the main settings page's On-Device Model section and the
 // AI-providers model rows so the two surfaces never describe the same
@@ -2326,6 +2480,7 @@ struct ProvidersSettingsView: View {
 
     private var currentProviderLabel: String {
         if selectedModel == imbueModelKey { return "Imbue" }
+        if selectedModel == judgeModelKey { return "Self-hosted" }
         if LocalInferenceService.model(forKey: selectedModel) != nil { return "On-device" }
         guard let colon = selectedModel.firstIndex(of: ":") else { return "" }
         let providerId = String(selectedModel[..<colon])
@@ -2334,6 +2489,7 @@ struct ProvidersSettingsView: View {
 
     private var currentModelLabel: String {
         if selectedModel == imbueModelKey { return "Imbue (default)" }
+        if selectedModel == judgeModelKey { return "Judge (Self-hosted)" }
         if let m = LocalInferenceService.model(forKey: selectedModel) { return "\(m.displayName) (on-device)" }
         guard let colon = selectedModel.firstIndex(of: ":") else { return selectedModel }
         let providerId = String(selectedModel[..<colon])
@@ -2465,7 +2621,7 @@ struct ProvidersSettingsView: View {
         case .downloaded, .ready, .loading:
             Button("Delete", role: .destructive) {
                 if selectedModel == model.selectedModelKey {
-                    Task { await selectModel(imbueModelKey) }
+                    Task { await selectModel(hasImbueBackend ? imbueModelKey : judgeModelKey) }
                 }
                 localService.deleteModel(model)
             }
@@ -2555,8 +2711,8 @@ struct ProvidersSettingsView: View {
         // "No model selected" because we only mirrored the stored value.
         // Reflect the JS default so the providers page matches reality.
         let stored = (data["selectedModel"] as? String) ?? ""
-        if stored.isEmpty, hasImbueBackend {
-            self.selectedModel = imbueModelKey
+        if stored.isEmpty {
+            self.selectedModel = hasImbueBackend ? imbueModelKey : judgeModelKey
         } else {
             self.selectedModel = stored
         }
@@ -2574,7 +2730,7 @@ struct ProvidersSettingsView: View {
         // fall back to Imbue (when available) so filtering doesn't silently
         // break; otherwise clear the selection.
         if value.isEmpty, selectedModel.hasPrefix("\(spec.id):") {
-            let fallback = hasImbueBackend ? imbueModelKey : ""
+            let fallback = hasImbueBackend ? imbueModelKey : judgeModelKey
             await viewModel.setStorage(["selectedModel": fallback])
             selectedModel = fallback
             viewModel.selectedModel = fallback
